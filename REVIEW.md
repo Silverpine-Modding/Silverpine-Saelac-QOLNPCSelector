@@ -1,73 +1,80 @@
-# QOLNPCSelector review — 2026-09-05
+# QOLNPCSelector 1.4.0 review
 
-Reviewed the 1.3.0 source against Silverpine's editor, native list rendering,
-SILC loading/writing, and NPC/Player Character registration code. The local
-update is version 1.3.2.
+Reviewed on December 15, 2026 against Silverpine 1.7.3.
 
-## Fixed
+## Editor and lifecycle
 
-- **Menu placement:** Both SILC tools and NPC Selection Tools used the bottom
-  Back row as their insertion anchor. They now occupy positions 0, 1, and 2
-  above the definitions every time the loaded-definition page is rebuilt.
-- **Outgoing rows:** Silverpine's list renderer calls deferred `Destroy`, so
-  rows from the previous screen still exist during the plugin's postfix. A
-  Harmony prefix now captures those rows, and the postfix hides/excludes them
-  before replacing the freshly drawn NPC rows with checkboxes.
-- **Scroll offset:** A component owned by the first tool row resets the editor
-  list to the top after deferred destruction/layout completes. Navigating away
-  destroys that row and cancels its pending reset. It does not need the
-  short-lived BepInEx bootstrap host to remain alive.
-- **Status search:** Disabled rows previously included the action word
-  `enable` in their search text. Searches now use the actual file state.
+The Harmony transpiler intercepts the loaded-definition screen's single
+native list draw. NPC data rows become toggle rows before instantiation.
+This removes the extra generic prefab, component lookups, sibling changes,
+and deferred destruction per NPC. Other native actions keep their callbacks.
+If the draw site changes, the plugin logs the incompatibility and leaves
+the native list in place.
 
-## Registration cleanup — corrected in 1.3.2
+All screens exclude outgoing rows from layout immediately. The first row
+owns the layout and scroll reset. Searches filter existing rows on input
+without polling each frame or rereading files. Search state is scoped to
+the editor, survives Discard and tool navigation, and clears at main options.
+Process-lifetime patches survive destruction of Silverpine's bootstrap host.
 
-**Original finding:** Failed duplicate registration could remove an existing
-loaded NPC. `LoadDefinitionFromActivePath` called `definition.Unload()` after
-any `Load()` exception. Native NPC `Load()` uses
-`loaded.Add(name, this)`, while `Unload()` removes by name without checking
-object identity. If an NPC is already loaded but its file was moved externally
-into Disabled during the session, enabling that file moves it back, fails with
-a duplicate-key exception, then removes the existing runtime NPC during cleanup.
-File rollback moves the file back to Disabled, but does not restore that prior
-runtime registration. The same name-based cleanup risk exists for Player
-Character definitions.
+## Presets and Enabled updates
 
-The correction checks the whole batch for existing runtime registrations
-before moving files, then checks again using the actual definition type/name
-immediately before calling native Load. Duplicate rejection happens outside
-the cleanup block, so no native lifecycle method runs for that attempted load.
-Cleanup and rollback refuse to unload when a different instance owns the
-registration. An unregistered, partially loaded Player Character can still
-release its own UI through native Unload. Cleanup errors retain both the load
-and cleanup exceptions instead of being logged and omitted from the result.
-Rollback reloads use the same guarded load path.
+Preset selection lists filenames without parsing every preset. Export sorts
+only enabled names. Randomization uses a partial Fisher–Yates selection.
+Both operations avoid repeatedly copying and sorting the full roster.
+Import checks the version, JSON structure and array contents before changing
+state. Names match case-insensitively. An explicit empty array and a list
+containing only missing NPCs each produce an empty enabled set.
 
-Regression tests exercise the production guard with native-style dictionary
-registration and simulated Player Character UI allocation. All 16 scenarios
-pass: duplicate objects, repeated loads of the same object, successful rollback,
-failures before/after registration, foreign registrations during cleanup,
-replacement registrations during rollback, and cleanup failures, for both NPCs
-and Player Characters. These are isolated tests, not live Unity UI tests.
+The archive reader handles Silverpine's legacy raw and 1.7 Brotli payloads.
+It preserves unrelated fields, trailing data, nested blobs and the filename
+hash, and adds the Enabled field for legacy NPCs when necessary. Unknown
+field types, corrupt or renamed archives, and NPC payloads over 64 MiB fail
+closed. Recompression uses Brotli quality 4. A changed definition is staged
+beside its original. Updates use same-directory replacement with backup,
+and publish loaded flags only after the batch commits. This supports rollback
+of ordinary exceptions. A power loss or another process editing files during
+a replacement can still interrupt a batch.
+
+## File moves and registration
+
+The picker caches only successful NPC player links by path, length and
+last-write time. Refresh bypasses the cache. Disabled copies are inspected
+independently of active registrations. Each NPC references at most one player,
+so a few linear passes find its player and siblings. Active definitions use
+native dictionary lookups. Connected enabling checks exact player keys,
+and single-disable confirmations are repeated if the affected names change.
+
+Destination collisions and stale selections stop the move. Native loading
+checks definition type, name and registration ownership. Disable unloads
+NPCs first, and enable loads players first. A selection callback can throw
+after native Unload removes the player. Rollback tracks that partial success,
+restores registrations, and reports failed cleanup or file restoration.
+Unused character sprites are released after successful player disable or
+failed player enable, once rollback is complete.
+
+Silverpine writes its own Alexia and Example Custom Character files at
+startup. This mod does not override that behavior. It also does not force
+the world spawn routine while a save is running.
 
 ## Verification
 
-- Release build against the installed game/Unity/BepInEx assemblies: zero
-  warnings and zero errors.
-- `git diff --check` passed.
-- Reviewed the initial-open, character-discard/back, tools-back, and rapid
-  same-frame redraw paths in source. All rebuild the same loaded-definition
-  method, where the position/scroll fix is applied.
-- No live UI navigation or user definition mutations were used for verification.
-- Registration regression tests: 16 passed. Run with
-  `dotnet run --project tests/RegistrationGuard.Tests -c Release`.
-
-After launching the update, check that the three controls remain first after opening
-and discarding an NPC editor, after returning from each tool, and after
-repeating those actions while the list is scrolled down.
-
-Backup: `Plugin Backups/QOLNPCSelector/2026-09-05-020213-before-editor-menu-fix`
-under the game directory.
-
-Additional pre-1.3.2 backup:
-`Plugin Backups/QOLNPCSelector/2026-09-05-021520-before-registration-guard`.
+- Release build against the installed game and BepInEx assemblies with zero
+  errors and warnings.
+- The standalone test project links production code. Run
+  `dotnet run --project tests/RegistrationGuard.Tests -c Release` for
+  registration, archive, preset and file rollback checks.
+- The separate test-only BepInEx plugin in `tests/Runtime` ran in a marked
+  headless game copy with a preloader redirecting persistent data to an
+  isolated TestData directory. It exercises the actual editor and game
+  callbacks using generated NPCs and Silverpine's bundled examples.
+  It captures informational dialogs to avoid waiting for manual input.
+- The final run passed 33 checks with ModdingTools 1.15.0, QOLCharSelector
+  1.0.2 and Parallel Definition Loader 1.1.0. It includes single and
+  multi-match Enter, name clicks, Discard and scroll reset, preset round
+  trips, missing and malformed data, zero and oversized random counts,
+  stale files, changed dependency warnings, file movement, native reload,
+  and injected post-unload and post-registration failures.
+- These checks exercise Unity state and UI events. They do not verify
+  physical mouse targeting, rendered appearance, or spawning into a live
+  world. No player profiles or live definition files were used.

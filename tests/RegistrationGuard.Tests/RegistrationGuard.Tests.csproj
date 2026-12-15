@@ -7,5 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../DefinitionRegistrationGuard.cs" Link="DefinitionRegistrationGuard.cs" />
+    <Compile Include="../../NpcArchive.cs" Link="NpcArchive.cs" />
+    <Compile Include="../../FileBatch.cs" Link="FileBatch.cs" />
+    <Compile Include="../../PresetReader.cs" Link="PresetReader.cs" />
   </ItemGroup>
 </Project>

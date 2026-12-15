@@ -1,53 +1,54 @@
-# QOLNPCSelector
+# QOLNPCSelector 1.4.0
 
-A BepInEx plugin for Silverpine 1.7.3 that adds an enable checkbox to every
-NPC row on **Show Loaded Custom Content Definitions**.
+Open **Show Loaded Custom Content Definitions** in Silverpine 1.7.3.
+The two SILC tools, **NPC Selection Tools**, and **Search NPCs** appear
+above the definitions each time the screen opens.
 
-The **Enable / Disable One SILC**, **Enable / Disable Connected SILCs**, and
-**NPC Selection Tools** buttons appear above all character definitions, in that
-order, each time the page is opened. Returning from a character or tool screen
-also resets the list to the top after the menu finishes rebuilding.
+- Type part of a name or a filename such as `NPC_Rae.silc`. The filter
+  ignores case and matches all words in any order. Clearing it restores
+  the full list, including Player Characters.
+- Click the NPC's name to edit it, or press **Enter** when a nonempty
+  search matches exactly one NPC. **Discard** returns to the top of the
+  filtered list. Returning to the editor's main options clears the query.
+- Click a checkbox to change only **Enabled**. The plugin updates the
+  loaded NPC and its existing SILC without the editor's validation,
+  overwrite prompt, or unload and reload sequence.
 
-Each NPC uses Silverpine's complete native toggle row so it participates in
-the base list's normal layout and render order. Selecting the NPC name still
-opens the full custom NPC editor. Selecting the checkbox instead changes the
-loaded definition's `enabled` value and immediately writes the `.silc`
-definition.
-The definition does not need to be unloaded or reloaded because the checkbox
-changes the same object held in Silverpine's loaded-definition dictionary.
-
-Silverpine reconciles the spawned custom NPC roster when character creation
-finishes or a save finishes loading. If a world is already loaded, reload that
-save for a disabled NPC to be removed or a newly enabled NPC to be spawned.
+The change takes effect in the loaded definition immediately. Silverpine
+updates spawned NPCs during character creation and save loading. **Reload
+an already open save** to apply roster changes in the world.
 
 ## NPC Selection Tools
 
-The loaded-definition page also contains **NPC Selection Tools**, a secondary
-screen with:
-
-- **Export Enabled NPC List**, which prompts for any valid filename and writes
-  the currently enabled NPC names as formatted JSON;
-- **Import Enabled NPC List**, which displays all named JSON presets and
-  restores the selected preset's exact enabled set;
-- **Randomize Enabled NPCs**, which prompts for a count, disables the rest,
-  and enables up to that many randomly selected NPC definitions.
-
-Named JSON presets are stored at:
+**Export Enabled NPC List** writes the names of the currently enabled
+NPCs. Choose a Windows filename with or without the `.json` extension.
+Exporting to an existing name replaces that preset.
 
 ```text
-BepInEx/config/QOLNPCSelector/Lists/<user-selected-name>.json
+BepInEx/config/QOLNPCSelector/Lists/<your-filename>.json
 ```
 
-An imported name whose NPC definition is not loaded is ignored. Import keeps
-processing every available name, reports the ignored count in the editor, and
-writes an `[Import Warning]` with the missing names to the BepInEx console.
-Import and randomization use the same validation-free, Enabled-only persistence
-path as the individual checkboxes. No states change until the random-count
-screen's **Apply Random Selection** button is pressed.
+**Import Enabled NPC List** opens the list of filenames. The plugin reads
+a preset when you select it. Import enables every matching NPC and disables
+every other loaded NPC. Missing names are ignored and listed in a BepInEx
+`[Import Warning]`. If all names are missing, all loaded NPCs are disabled.
+Import leaves files in the Disabled folder alone.
+
+Version 1 presets require a numeric `formatVersion` of 1 and an
+`enabledNpcs` array of nonempty names. An explicit empty array disables
+everyone. Missing, null, or invalid arrays leave the current selection
+unchanged.
+
+**Randomize Enabled NPCs** changes the selection only when you press
+**Apply Random Selection**. Zero disables every NPC. A count larger than
+the roster enables every loaded NPC. Each selected NPC is unique.
+
+Checkboxes, import, and randomization use the same Enabled-only update.
+The plugin stages changed files before replacing any originals. If a
+write fails, it attempts to restore the original files and keeps the loaded
+flags unchanged. Check BepInEx for recovery paths if rollback is incomplete.
 
 ## SILC file enable/disable
-
-The loaded custom-content page has two additional file-management buttons:
 
 - **Enable / Disable One SILC** force-moves only the selected file.
 - **Enable / Disable Connected SILCs** follows NPC ↔ Player Character
@@ -56,17 +57,18 @@ The loaded custom-content page has two additional file-management buttons:
 Both SILC pickers include a live search field. Search terms match definition
 names, filenames, enabled/disabled state, definition type, and linked Player
 Character names. Multiple terms can be combined, and the active search is
-retained after refreshing or toggling a file.
+retained after refreshing or toggling a file. **Refresh** also rereads
+cached links from disabled NPCs. Connected enabling requires the exact
+Player Character name used by Silverpine's runtime lookup.
 
-Disabling moves files from Silverpine's `Definitions` folder into:
-
-```text
-Definitions/Disabled
-```
-
-Enabling moves them back into the top-level `Definitions` folder. Silverpine
+Disabling moves files into `Definitions/Disabled`. Enabling moves them back
+into Silverpine's top-level `Definitions` folder. Silverpine
 only scans that top-level folder, so disabled files are excluded on the next
-startup. The plugin also unloads or loads successfully moved definitions in
+startup. Silverpine itself recreates the bundled **Alexia** and **Example
+Custom Character** definitions at startup. This can put a sample file in
+both folders. QOLNPCSelector refuses to overwrite an existing destination.
+
+The plugin also unloads or loads successfully moved definitions in
 the current main-menu session. Reload an already-open save before relying on
 NPC spawn/despawn changes.
 
@@ -75,9 +77,9 @@ Connected mode recognizes `CustomContentDefinition_NPC` references through
 disables every NPC using it. Starting from an NPC also includes its Player
 Character and sibling NPCs using that same character definition. Enabling uses
 the same dependency group in reverse. File moves and runtime registration are
-transactional; completed work is rolled back if a later step fails. The
-single-file mode intentionally does not move dependencies and warns when it
-leaves a broken link.
+guarded. If a later step fails, the plugin attempts to restore the files
+and registrations. Single-file mode warns about broken links and leaves
+other definitions in place.
 
 If a SILC being enabled is already registered in memory (for example, after
 moving its file outside the game), the entire enable operation stops before
@@ -90,23 +92,13 @@ dependents, it displays the broken links and requires an explicit **Disable
 Anyway** choice. **Cancel** returns to the filtered picker without changing any
 files.
 
-QOLCharSelector 1.0.1 or newer is recommended when both plugins are installed.
-That release safely refreshes its character rows when this plugin unloads a
-Player Character SILC at runtime.
-
-This quick path intentionally skips the full editor Save workflow. It does not:
-
-- clone or validate the definition;
-- check names, descriptions, relationships, or routines;
-- show an overwrite confirmation;
-- unload and reload the definition.
-
-If the `.silc` write fails, the checkbox and in-memory value are restored to
-their previous state and the editor displays the error.
+If you use QOLCharSelector, use version 1.0.1 or newer so the character list
+can refresh safely when a Player Character unloads. This release was tested
+with QOLCharSelector 1.0.2.
 
 ## Installation
 
-Copy `QOLNPCSelector.dll` into:
+Close Silverpine and copy `QOLNPCSelector.dll` into the plugin folder.
 
 ```text
 BepInEx/plugins/QOLNPCSelector
@@ -114,6 +106,5 @@ BepInEx/plugins/QOLNPCSelector
 
 No ModdingTools runtime API is needed because this feature extends
 Silverpine's native custom-content editor. The plugin follows ModdingTools'
-Silverpine lifecycle contract: Harmony patches are installed during `Awake`
-and deliberately remain installed when Silverpine destroys the bootstrap host
-during the main-menu-to-game transition.
+Silverpine lifecycle contract. Harmony patches installed during `Awake`
+remain active when Silverpine destroys the bootstrap host before gameplay.

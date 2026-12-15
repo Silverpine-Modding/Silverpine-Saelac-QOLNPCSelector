@@ -26,7 +26,7 @@ public sealed partial class Plugin
 
     private static void AddSelectionToolsButton(
         GeneralCustomContentEditorUI editor,
-        GameObject root)
+        List<ListUIItem> items)
     {
         try
         {
@@ -41,7 +41,7 @@ public sealed partial class Plugin
                     + "selection tools."
             };
 
-            InsertMenuItemAtTop(root, item, 2);
+            items.Add(item);
         }
         catch (Exception exception)
         {
@@ -63,15 +63,8 @@ public sealed partial class Plugin
             return;
         }
 
-        List<CustomContentDefinition_NPC> definitions =
-            SnapshotNpcDefinitions();
-        int enabledCount = 0;
-        foreach (CustomContentDefinition_NPC definition in definitions)
-        {
-            if (definition.enabled)
-                enabledCount++;
-        }
-        int listCount = GetEnabledListPaths().Count;
+        int enabledCount = CountEnabledDefinitions();
+        int listCount = GetEnabledListPaths(sort: false).Count;
 
         var items = new List<ListUIItem>
         {
@@ -103,7 +96,7 @@ public sealed partial class Plugin
             new ListUIItem_Generic(
                 "Randomize Enabled NPCs",
                 null,
-                $"{definitions.Count} available",
+                $"{CustomContentDefinition_NPC.loaded.Count} available",
                 () => ShowRandomizeInput(editor))
             {
                 tooltip =
@@ -118,7 +111,7 @@ public sealed partial class Plugin
                 () => ShowLoadedDefinitions(editor))
         };
 
-        GenericListUI.Instance.DrawIntoRoot(items, root);
+        DrawToolList(items, root);
     }
 
     private static void ShowExportNameInput(
@@ -143,12 +136,7 @@ public sealed partial class Plugin
                 + "Spaces and any other characters valid in a Windows "
                 + "filename are allowed. An existing preset with the same "
                 + "name is replaced."),
-            new ListUIItem_SmallInputField(
-                "JSON Filename",
-                InputFieldConstraint.ConstraintType.None,
-                100,
-                requestedName,
-                (_, value) => requestedName = value),
+            new PlainInput("JSON Filename", requestedName, value => requestedName = value),
             new ListUIItem_Generic(
                 "Export",
                 null,
@@ -161,7 +149,7 @@ public sealed partial class Plugin
                 () => ShowSelectionTools(editor))
         };
 
-        GenericListUI.Instance.DrawIntoRoot(items, root);
+        DrawToolList(items, root);
     }
 
     private static void ExportEnabledList(
@@ -183,24 +171,22 @@ public sealed partial class Plugin
 
         try
         {
-            List<CustomContentDefinition_NPC> definitions =
-                SnapshotNpcDefinitions();
             var document = new EnabledNpcListDocument
             {
                 exportedAtUtc = DateTime.UtcNow.ToString("O")
             };
 
-            foreach (CustomContentDefinition_NPC definition in definitions)
+            foreach (var definition in CustomContentDefinition_NPC.loaded.Values)
             {
                 if (definition.enabled)
                     document.enabledNpcs.Add(definition.customContentName);
             }
 
+            document.enabledNpcs.Sort(StringComparer.OrdinalIgnoreCase);
             Directory.CreateDirectory(EnabledListDirectory);
-            File.WriteAllText(
-                path,
-                JsonUtility.ToJson(document, prettyPrint: true),
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            using var batch = new FileBatch(message => Log.LogWarning(message));
+            batch.Export(path, Encoding.UTF8.GetBytes(JsonUtility.ToJson(document, prettyPrint: true)));
+            batch.Commit();
 
             Log.LogInfo(
                 $"Exported {document.enabledNpcs.Count} enabled NPC "
@@ -256,23 +242,10 @@ public sealed partial class Plugin
             foreach (string path in paths)
             {
                 string capturedPath = path;
-                string suffix;
-                try
-                {
-                    EnabledNpcListDocument summary =
-                        ReadEnabledListDocument(path);
-                    int count = summary.enabledNpcs.Count;
-                    suffix = count == 1 ? "1 enabled NPC" : $"{count} enabled NPCs";
-                }
-                catch
-                {
-                    suffix = "Invalid JSON";
-                }
-
                 items.Add(new ListUIItem_Generic(
                     Path.GetFileNameWithoutExtension(path),
                     null,
-                    suffix,
+                    "Import",
                     () => ImportEnabledList(editor, capturedPath))
                 {
                     tooltip = Path.GetFileName(path)
@@ -291,7 +264,7 @@ public sealed partial class Plugin
             null,
             "",
             () => ShowSelectionTools(editor)));
-        GenericListUI.Instance.DrawIntoRoot(items, root);
+        DrawToolList(items, root);
     }
 
     private static void ImportEnabledList(
@@ -300,44 +273,10 @@ public sealed partial class Plugin
     {
         try
         {
-            EnabledNpcListDocument document = ReadEnabledListDocument(path);
-            var requestedNames = new HashSet<string>(
-                StringComparer.OrdinalIgnoreCase);
-            foreach (string requestedName in document.enabledNpcs)
-            {
-                if (!string.IsNullOrWhiteSpace(requestedName))
-                    requestedNames.Add(requestedName.Trim());
-            }
-
-            List<CustomContentDefinition_NPC> definitions =
-                SnapshotNpcDefinitions();
-            var definitionsByName =
-                new Dictionary<string, CustomContentDefinition_NPC>(
-                    StringComparer.OrdinalIgnoreCase);
-            foreach (CustomContentDefinition_NPC definition in definitions)
-            {
-                definitionsByName[definition.customContentName] = definition;
-            }
-
-            var enabledNames = new HashSet<string>(StringComparer.Ordinal);
-            var missingNames = new List<string>();
-            foreach (string requestedName in requestedNames)
-            {
-                if (definitionsByName.TryGetValue(
-                        requestedName,
-                        out CustomContentDefinition_NPC definition))
-                {
-                    enabledNames.Add(definition.customContentName);
-                }
-                else
-                {
-                    // Missing definitions are intentionally non-fatal. Keep
-                    // importing everything that is available and provide the
-                    // requested warning in the BepInEx console.
-                    missingNames.Add(requestedName);
-                }
-            }
-
+            var enabledNames = PresetReader.Read(File.ReadAllText(path, new UTF8Encoding(false, true)));
+            var missing = new HashSet<string>(enabledNames, StringComparer.OrdinalIgnoreCase);
+            missing.ExceptWith(CustomContentDefinition_NPC.loaded.Keys);
+            var missingNames = new List<string>(missing);
             string filename = Path.GetFileName(path);
             missingNames.Sort(StringComparer.OrdinalIgnoreCase);
             if (missingNames.Count > 0)
@@ -386,26 +325,7 @@ public sealed partial class Plugin
         }
     }
 
-    private static EnabledNpcListDocument ReadEnabledListDocument(
-        string path)
-    {
-        string json = File.ReadAllText(path, Encoding.UTF8);
-        EnabledNpcListDocument? document =
-            JsonUtility.FromJson<EnabledNpcListDocument>(json);
-        if (document == null)
-            throw new InvalidDataException("The JSON document is empty.");
-        if (document.formatVersion != 1)
-        {
-            throw new InvalidDataException(
-                "Unsupported enabled-NPC list format version: "
-                + document.formatVersion + ".");
-        }
-
-        document.enabledNpcs ??= new List<string>();
-        return document;
-    }
-
-    private static List<string> GetEnabledListPaths()
+    private static List<string> GetEnabledListPaths(bool sort = true)
     {
         var paths = new List<string>();
         try
@@ -417,10 +337,7 @@ public sealed partial class Plugin
                 EnabledListDirectory,
                 "*.json",
                 SearchOption.TopDirectoryOnly));
-            paths.Sort((left, right) =>
-                StringComparer.OrdinalIgnoreCase.Compare(
-                    Path.GetFileName(left),
-                    Path.GetFileName(right)));
+            if (sort) paths.Sort(StringComparer.OrdinalIgnoreCase);
         }
         catch (Exception exception)
         {
@@ -451,14 +368,16 @@ public sealed partial class Plugin
         if (!filename.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
             filename += ".json";
 
-        if (Path.GetFileName(filename) != filename
+        string stem = filename.Split('.')[0].TrimEnd().ToUpperInvariant();
+        bool reserved = stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$"
+            || (stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal)
+                || stem.StartsWith("LPT", StringComparison.Ordinal)) && "123456789¹²³".Contains(stem[3]));
+        if (reserved || filename.Length > 255
             || filename.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
-            || string.IsNullOrWhiteSpace(
-                Path.GetFileNameWithoutExtension(filename)))
+            || string.IsNullOrWhiteSpace(Path.GetFileNameWithoutExtension(filename)))
         {
             error =
-                "Enter a filename without a directory or invalid filename "
-                + "characters.";
+                "Enter a valid Windows filename of up to 255 characters including .json.";
             return false;
         }
 
@@ -498,7 +417,7 @@ public sealed partial class Plugin
             return;
         }
 
-        int availableCount = SnapshotNpcDefinitions().Count;
+        int availableCount = CustomContentDefinition_NPC.loaded.Count;
         string requestedCount = Math.Min(1, availableCount).ToString();
         var items = new List<ListUIItem>
         {
@@ -528,7 +447,7 @@ public sealed partial class Plugin
                 () => ShowSelectionTools(editor))
         };
 
-        GenericListUI.Instance.DrawIntoRoot(items, root);
+        DrawToolList(items, root);
     }
 
     private static void ApplyRandomSelection(
@@ -545,22 +464,16 @@ public sealed partial class Plugin
             return;
         }
 
-        List<CustomContentDefinition_NPC> definitions =
-            SnapshotNpcDefinitions();
+        var definitions = new List<string>(CustomContentDefinition_NPC.loaded.Keys);
         int selectedCount = Math.Min(count, definitions.Count);
         var random = new System.Random(Guid.NewGuid().GetHashCode());
-
-        for (int index = definitions.Count - 1; index > 0; index--)
-        {
-            int swapIndex = random.Next(index + 1);
-            CustomContentDefinition_NPC temporary = definitions[index];
-            definitions[index] = definitions[swapIndex];
-            definitions[swapIndex] = temporary;
-        }
-
         var enabledNames = new HashSet<string>(StringComparer.Ordinal);
-        for (int index = 0; index < selectedCount; index++)
-            enabledNames.Add(definitions[index].customContentName);
+        for (int i = 0; i < selectedCount; i++)
+        {
+            int pick = random.Next(i, definitions.Count);
+            enabledNames.Add(definitions[pick]);
+            definitions[pick] = definitions[i];
+        }
 
         if (!TryApplyEnabledSet(
                 editor,
@@ -571,11 +484,6 @@ public sealed partial class Plugin
             return;
         }
 
-        Log.LogInfo(
-            "Random selection enabled: "
-            + (enabledNames.Count == 0
-                ? "<none>"
-                : string.Join(", ", enabledNames)));
         string availabilityNotice = displayedAvailableCount == definitions.Count
             ? ""
             : "\nThe loaded NPC count changed while the input was open.";
@@ -595,98 +503,51 @@ public sealed partial class Plugin
         string operation,
         out int enabledCount)
     {
-        List<CustomContentDefinition_NPC> definitions =
-            SnapshotNpcDefinitions();
-        var originalStates =
-            new Dictionary<CustomContentDefinition_NPC, bool>();
-
+        var changes = new List<(CustomContentDefinition_NPC, bool)>();
         enabledCount = 0;
-        foreach (CustomContentDefinition_NPC definition in definitions)
+        foreach (var definition in CustomContentDefinition_NPC.loaded.Values)
         {
-            bool desired = enabledNames.Contains(
-                definition.customContentName);
-            if (desired)
-                enabledCount++;
-            if (definition.enabled == desired)
-                continue;
-
-            originalStates.Add(definition, definition.enabled);
-            definition.enabled = desired;
+            bool desired = enabledNames.Contains(definition.customContentName);
+            if (desired) enabledCount++;
+            if (definition.enabled != desired) changes.Add((definition, desired));
         }
 
         try
         {
-            foreach (CustomContentDefinition_NPC definition
-                     in originalStates.Keys)
-            {
-                // This is deliberately the low-level writer only. Batch
-                // import/randomization performs no editor validation and no
-                // definition unload/reload lifecycle.
-                new SILCFile(definition).SaveToDefinitionsFolder();
-            }
-
-            Log.LogInfo(
-                operation + ": changed " + originalStates.Count
-                + " definition(s); " + enabledCount + " enabled.");
+            SaveFlags(changes);
+            Log.LogInfo(operation + ": changed " + changes.Count
+                + " definition(s), " + enabledCount + " enabled.");
             return true;
         }
         catch (Exception exception)
         {
-            foreach (KeyValuePair<CustomContentDefinition_NPC, bool> original
-                     in originalStates)
-            {
-                original.Key.enabled = original.Value;
-            }
-
-            var rollbackFailures = new List<string>();
-            foreach (CustomContentDefinition_NPC definition
-                     in originalStates.Keys)
-            {
-                try
-                {
-                    new SILCFile(definition).SaveToDefinitionsFolder();
-                }
-                catch (Exception rollbackException)
-                {
-                    rollbackFailures.Add(
-                        definition.customContentName + ": "
-                        + rollbackException.Message);
-                }
-            }
-
-            string rollbackMessage = rollbackFailures.Count == 0
-                ? "All changed definitions were restored."
-                : "Some on-disk definitions could not be restored: "
-                    + string.Join("; ", rollbackFailures);
-            Log.LogError(
-                operation + " failed. " + rollbackMessage + "\n"
-                + exception);
-            ShowToolMessage(
-                editor,
-                operation + " failed:\n\n" + exception.Message
-                + "\n\n" + rollbackMessage,
+            Log.LogError(operation + " failed. Loaded flags are unchanged.\n" + exception);
+            ShowToolMessage(editor, operation + " failed:\n\n" + exception.Message,
                 () => ShowSelectionTools(editor));
             enabledCount = CountEnabledDefinitions();
             return false;
         }
     }
 
-    private static List<CustomContentDefinition_NPC>
-        SnapshotNpcDefinitions()
+    private static void SaveFlags(IReadOnlyList<(CustomContentDefinition_NPC npc, bool value)> changes)
     {
-        var definitions = new List<CustomContentDefinition_NPC>();
-        foreach (CustomContentDefinition_NPC definition
-                 in CustomContentDefinition_NPC.loaded.Values)
+        if (changes.Count == 0) return;
+        using var batch = new FileBatch(message => Log.LogWarning(message));
+        string directory = DefinitionsDirectory;
+        foreach (var (npc, value) in changes)
         {
-            if (definition != null)
-                definitions.Add(definition);
+            string name = npc.customContentName;
+            if (string.IsNullOrWhiteSpace(name) || name.Contains('_')
+                || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+                || !CustomContentDefinition_NPC.loaded.TryGetValue(name, out var registered)
+                || !ReferenceEquals(registered, npc))
+                throw new InvalidOperationException("NPC is no longer available. Refresh the list: " + name);
+            string file = "NPC_" + name + ".silc";
+            batch.Stage(Path.Combine(directory, file),
+                original => new NpcArchive(original, file).WithEnabled(value));
         }
-
-        definitions.Sort((left, right) =>
-            StringComparer.OrdinalIgnoreCase.Compare(
-                left.customContentName,
-                right.customContentName));
-        return definitions;
+        batch.Commit();
+        foreach (var (npc, value) in changes) npc.enabled = value;
     }
 
     private static int CountEnabledDefinitions()
@@ -715,29 +576,6 @@ public sealed partial class Plugin
                 "Could not return to the loaded custom-content list.\n"
                 + exception);
         }
-    }
-
-    private static GameObject InstantiateListItem(
-        GameObject root,
-        ListUIItem item)
-    {
-        GameObject? prefab = Resources.Load<GameObject>(
-            "MiscPrefabs/ListUI/" + item.PrefabName);
-        if (prefab == null)
-        {
-            throw new InvalidOperationException(
-                "Could not load list item prefab " + item.PrefabName + ".");
-        }
-
-        GameObject instantiated = UnityEngine.Object.Instantiate(
-            prefab,
-            root.transform,
-            worldPositionStays: false);
-        if (item.tooltip != null)
-            instantiated.AddComponent<Tooltip>().SetText(item.tooltip);
-        item.instantiated = instantiated;
-        item.HandleInstantiated(instantiated);
-        return instantiated;
     }
 
     private static void ShowToolMessage(

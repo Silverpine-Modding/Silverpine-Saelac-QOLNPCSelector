@@ -29,7 +29,7 @@ public sealed partial class Plugin
             ? "NPC"
             : "Player Character";
 
-        internal string Identity => Kind + ":" + Name;
+        internal (long length, DateTime written) Stamp;
     }
 
     private sealed class FileMoveRecord
@@ -45,12 +45,6 @@ public sealed partial class Plugin
         internal CustomContentDefinition Definition = null!;
     }
 
-    private sealed class DefinitionFileSearchRow
-    {
-        internal int RenderedIndex;
-        internal string SearchText = "";
-    }
-
     private static string DefinitionsDirectory =>
         System.IO.Path.Combine(Application.persistentDataPath, "Definitions");
 
@@ -59,7 +53,7 @@ public sealed partial class Plugin
 
     private static void AddDefinitionFileButtons(
         GeneralCustomContentEditorUI editor,
-        GameObject root)
+        List<ListUIItem> items)
     {
         try
         {
@@ -88,8 +82,8 @@ public sealed partial class Plugin
                     + "Player Character dependency as one transaction."
             };
 
-            InsertMenuItemAtTop(root, singular, 0);
-            InsertMenuItemAtTop(root, connected, 1);
+            items.Add(singular);
+            items.Add(connected);
         }
         catch (Exception exception)
         {
@@ -102,7 +96,8 @@ public sealed partial class Plugin
     private static void ShowDefinitionFilePicker(
         GeneralCustomContentEditorUI editor,
         bool includeConnected,
-        string initialSearch = "")
+        string initialSearch = "",
+        bool refresh = false)
     {
         GameObject? root = EditorRootField?.GetValue(editor) as GameObject;
         if (root == null || GenericListUI.Instance == null)
@@ -116,7 +111,7 @@ public sealed partial class Plugin
         List<DefinitionFileEntry> entries;
         try
         {
-            entries = ScanDefinitionFiles();
+            entries = ScanDefinitionFiles(refresh);
         }
         catch (Exception exception)
         {
@@ -138,27 +133,13 @@ public sealed partial class Plugin
             : "Selecting a row force-toggles only that one SILC. This mode "
                 + "does not move dependencies; use the connected mode to "
                 + "keep linked NPC and Player Character files together.";
-        string searchText = initialSearch ?? "";
-        var renderedRows = new List<GameObject>();
-        var searchableRows = new List<DefinitionFileSearchRow>();
+        var search = new SearchableList(new SearchState { Query = initialSearch });
         var items = new List<ListUIItem>
         {
             new ListUIItem_Label(
                 modeDescription + "\n\nEnabled: " + DefinitionsDirectory
                 + "\nDisabled: " + DisabledDefinitionsDirectory),
-            new ListUIItem_SmallInputField(
-                "Search SILCs",
-                InputFieldConstraint.ConstraintType.None,
-                100,
-                searchText,
-                (_, value) =>
-                {
-                    searchText = value ?? "";
-                    ApplyDefinitionFileSearch(
-                        renderedRows,
-                        searchableRows,
-                        searchText);
-                })
+            search.Input("Search SILCs")
         };
 
         if (entries.Count == 0)
@@ -181,32 +162,21 @@ public sealed partial class Plugin
                     ? ""
                     : "\nDependency inspection failed: "
                         + entry.DependencyReadError;
-                int renderedIndex = items.Count;
-                items.Add(new ListUIItem_Generic(
+                var item = new ListUIItem_Generic(
                     action + entry.Name,
                     null,
-                    (entry.IsEnabled ? "Enabled · " : "Disabled · ")
-                        + entry.KindLabel,
-                    () => ToggleDefinitionFiles(
-                        editor,
-                        captured,
-                        includeConnected,
-                        searchText))
+                    (entry.IsEnabled ? "Enabled · " : "Disabled · ") + entry.KindLabel,
+                    () => ToggleDefinitionFiles(editor, captured, includeConnected, search.Query))
                 {
                     tooltip = entry.Path + dependency + readError
-                });
-                searchableRows.Add(new DefinitionFileSearchRow
-                {
-                    RenderedIndex = renderedIndex,
-                    SearchText = entry.Name + "\n"
-                        + entry.FileName + "\n"
-                        + entry.KindLabel + "\n"
-                        + (entry.IsEnabled ? "enabled" : "disabled")
-                        + "\n" + entry.PlayerCharacterName
-                });
+                };
+                items.Add(item);
+                search.Track(item, entry.FileName + "\n" + entry.KindLabel + "\n"
+                    + (entry.IsEnabled ? "enabled" : "disabled") + "\n" + entry.PlayerCharacterName);
             }
         }
 
+        if (entries.Count > 0) search.AddEmptyMessage(items, "No matching SILCs.");
         items.Add(new ListUIItem_Line());
         items.Add(new ListUIItem_Generic(
             "Refresh",
@@ -215,49 +185,14 @@ public sealed partial class Plugin
             () => ShowDefinitionFilePicker(
                 editor,
                 includeConnected,
-                searchText)));
+                search.Query, refresh: true)));
         items.Add(new ListUIItem_Generic(
             "Back",
             null,
             "",
             () => ShowLoadedDefinitions(editor)));
-        renderedRows = GenericListUI.Instance.DrawIntoRoot(items, root);
-        ApplyDefinitionFileSearch(
-            renderedRows,
-            searchableRows,
-            searchText);
-    }
-
-    private static void ApplyDefinitionFileSearch(
-        List<GameObject> renderedRows,
-        List<DefinitionFileSearchRow> searchableRows,
-        string searchText)
-    {
-        string[] terms = (searchText ?? "").Split(
-            new[] { ' ' },
-            StringSplitOptions.RemoveEmptyEntries);
-        foreach (DefinitionFileSearchRow searchable in searchableRows)
-        {
-            if (searchable.RenderedIndex < 0
-                || searchable.RenderedIndex >= renderedRows.Count)
-            {
-                continue;
-            }
-
-            bool visible = true;
-            foreach (string term in terms)
-            {
-                if (searchable.SearchText.IndexOf(
-                        term,
-                        StringComparison.OrdinalIgnoreCase) < 0)
-                {
-                    visible = false;
-                    break;
-                }
-            }
-
-            renderedRows[searchable.RenderedIndex].SetActive(visible);
-        }
+        DrawToolList(items, root);
+        search.Apply();
     }
 
     private static void ToggleDefinitionFiles(
@@ -265,11 +200,11 @@ public sealed partial class Plugin
         DefinitionFileEntry selected,
         bool includeConnected,
         string searchText,
-        bool dependencyWarningConfirmed = false)
+        string? confirmedWarnings = null)
     {
         try
         {
-            List<DefinitionFileEntry> entries = ScanDefinitionFiles();
+            List<DefinitionFileEntry> entries = ScanDefinitionFiles(sort: false);
             DefinitionFileEntry? current = FindMatchingEntry(entries, selected);
             if (current == null)
             {
@@ -278,6 +213,12 @@ public sealed partial class Plugin
                     + "list and try again.",
                     selected.Path);
             }
+
+            if (current.Stamp != selected.Stamp)
+                throw new IOException("The selected SILC changed. Review the refreshed list and retry.");
+            if (includeConnected && current.DependencyReadError.Length != 0)
+                throw new InvalidDataException("Cannot identify this NPC's player link. "
+                    + current.DependencyReadError);
 
             bool targetEnabled = !current.IsEnabled;
             List<DefinitionFileEntry> group = includeConnected
@@ -309,21 +250,13 @@ public sealed partial class Plugin
                 group,
                 targetEnabled,
                 includeConnected);
-            if (includeConnected
-                && targetEnabled
-                && HasMissingRequiredPlayerCharacter(group, entries,
-                    out string missingDependency))
-            {
-                throw new InvalidOperationException(
-                    "Cannot enable the connected group because required "
-                    + "Player Character SILC \"" + missingDependency
-                    + "\" was not found in either definition folder.");
-            }
+            if (includeConnected && targetEnabled)
+                CheckRequiredPlayer(group);
 
             if (!includeConnected
                 && !targetEnabled
                 && warnings.Count > 0
-                && !dependencyWarningConfirmed)
+                && confirmedWarnings != string.Join("\n", warnings))
             {
                 ShowSingleDisableDependencyWarning(
                     editor,
@@ -396,7 +329,7 @@ public sealed partial class Plugin
         }
 
         string warningText = "Disabling only \"" + selected.Name
-            + "\" will leave broken dependencies:\n\n• "
+            + "\" may leave broken dependencies:\n\n• "
             + string.Join("\n• ", warnings)
             + "\n\nUse Connected SILCs instead to disable linked files "
             + "together, or continue only if this broken state is intended.";
@@ -412,7 +345,7 @@ public sealed partial class Plugin
                     selected,
                     includeConnected: false,
                     searchText,
-                    dependencyWarningConfirmed: true)),
+                    confirmedWarnings: string.Join("\n", warnings))),
             new ListUIItem_Generic(
                 "Cancel",
                 null,
@@ -423,7 +356,7 @@ public sealed partial class Plugin
                     searchText))
         };
 
-        GenericListUI.Instance.DrawIntoRoot(items, root);
+        DrawToolList(items, root);
     }
 
     private static void ExecuteDefinitionFileTransition(
@@ -448,13 +381,16 @@ public sealed partial class Plugin
             string destination = System.IO.Path.Combine(
                 destinationDirectory,
                 entry.FileName);
-            if (!File.Exists(entry.Path))
+            var file = new FileInfo(entry.Path);
+            if (!file.Exists)
             {
                 throw new FileNotFoundException(
                     "Source SILC no longer exists.",
                     entry.Path);
             }
-            if (File.Exists(destination))
+            if (entry.Stamp != (file.Length, file.LastWriteTimeUtc))
+                throw new IOException("File changed during selection: " + entry.FileName);
+            if (File.Exists(destination) || Directory.Exists(destination))
             {
                 throw new IOException(
                     "A SILC with the same filename already exists at the "
@@ -470,10 +406,30 @@ public sealed partial class Plugin
         }
 
         SortForRuntimeOrder(moves, enabling: targetEnabled);
-        if (targetEnabled)
-            EnableDefinitionFiles(moves);
-        else
-            DisableDefinitionFiles(moves);
+        bool releaseSprites = false;
+        try
+        {
+            if (targetEnabled)
+            {
+                releaseSprites = moves.Exists(m => m.Entry.Kind == DefinitionFileKind.PlayerCharacter);
+                EnableDefinitionFiles(moves);
+                releaseSprites = false;
+            }
+            else
+            {
+                DisableDefinitionFiles(moves);
+                releaseSprites = moves.Exists(m => m.Entry.Kind == DefinitionFileKind.PlayerCharacter);
+            }
+        }
+        finally
+        {
+            // Wait for rollback before releasing portraits. Restored players still own theirs.
+            if (releaseSprites)
+            {
+                try { CustomPlayerCharacterDefinitionSpriteLoader.DestroyOrphaned(); }
+                catch (Exception ex) { Log.LogWarning("Could not release unused character sprites. " + ex); }
+            }
+        }
     }
 
     private static void DisableDefinitionFiles(
@@ -500,6 +456,8 @@ public sealed partial class Plugin
                 try
                 {
                     definition.Unload();
+                    if (ReferenceEquals(FindLoadedDefinition(move.Entry), definition))
+                        throw new InvalidOperationException("Definition is still registered: " + move.Entry.Name);
                     unloaded.Add(runtimeRecord);
                 }
                 catch
@@ -545,12 +503,18 @@ public sealed partial class Plugin
         var loaded = new List<RuntimeDefinitionRecord>();
         try
         {
-            // Check the whole batch before touching any file or runtime UI.
+            // File identities on Windows are case-insensitive, even though the
+            // native dictionaries use exact keys for Load and Unload.
+            var npcNames = new HashSet<string>(CustomContentDefinition_NPC.loaded.Keys,
+                StringComparer.OrdinalIgnoreCase);
+            var playerNames = new HashSet<string>(CustomContentDefinition_PlayerCharacter.loaded.Keys,
+                StringComparer.OrdinalIgnoreCase);
             foreach (FileMoveRecord move in moves)
             {
-                DefinitionRegistrationGuard.EnsureAvailable(
-                    FindLoadedDefinition(move.Entry),
-                    move.Entry.Name);
+                var names = move.Entry.Kind == DefinitionFileKind.Npc ? npcNames : playerNames;
+                if (!names.Add(move.Entry.Name))
+                    throw new InvalidOperationException("Already loaded: " + move.Entry.Name
+                        + ". Restart Silverpine to reconcile files moved outside the game.");
             }
 
             // Moves are sorted Player-Character-first for enabling so every
@@ -589,6 +553,16 @@ public sealed partial class Plugin
     {
         CustomContentDefinition definition =
             SILCFile.LoadFromPath(move.Destination).GetDefinition();
+        if (definition == null || definition.customContentName != move.Entry.Name
+            || (move.Entry.Kind == DefinitionFileKind.Npc
+                ? definition is not CustomContentDefinition_NPC
+                : definition is not CustomContentDefinition_PlayerCharacter))
+            throw new InvalidDataException("Definition type or name does not match " + move.Entry.FileName);
+        if (definition is CustomContentDefinition_NPC npc
+            && move.Entry.DependencyReadError.Length == 0
+            && (npc.customPlayerCharacterDefinitionName ?? "") != move.Entry.PlayerCharacterName)
+            throw new IOException("NPC player link changed. Refresh the list before enabling this file.");
+
         if (definition is CustomContentDefinition_PlayerCharacter player)
         {
             SwitchSelectionUI selection =
@@ -621,11 +595,8 @@ public sealed partial class Plugin
             FileMoveRecord move = completedMoves[index];
             try
             {
-                if (File.Exists(move.Destination)
-                    && !File.Exists(move.Source))
-                {
-                    File.Move(move.Destination, move.Source);
-                }
+                // Never overwrite another file or silently claim a missing move was restored.
+                File.Move(move.Destination, move.Source);
             }
             catch (Exception exception)
             {
@@ -690,6 +661,8 @@ public sealed partial class Plugin
         string causeDetails = string.IsNullOrWhiteSpace(cause.Message)
             ? cause.GetType().Name
             : cause.GetType().Name + ": " + cause.Message;
+        if (cause is AggregateException)
+            rollbackErrors.Add("Runtime registration cleanup failed. Check the BepInEx log.");
         string rollback = rollbackErrors.Count == 0
             ? "Rollback completed."
             : "Rollback problems: " + string.Join("; ", rollbackErrors);
@@ -698,49 +671,45 @@ public sealed partial class Plugin
             cause);
     }
 
-    private static List<DefinitionFileEntry> ScanDefinitionFiles()
+    private static Dictionary<string, ((long, DateTime) stamp, string player)> links =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private static List<DefinitionFileEntry> ScanDefinitionFiles(bool refresh = false, bool sort = true)
     {
         var entries = new List<DefinitionFileEntry>();
-        AddDefinitionFilesFromDirectory(
-            entries,
-            DefinitionsDirectory,
-            isEnabled: true);
-        AddDefinitionFilesFromDirectory(
-            entries,
-            DisabledDefinitionsDirectory,
-            isEnabled: false);
+        AddDefinitionFilesFromDirectory(entries, DefinitionsDirectory, isEnabled: true);
+        AddDefinitionFilesFromDirectory(entries, DisabledDefinitionsDirectory, isEnabled: false);
 
-        foreach (DefinitionFileEntry entry in entries)
+        // Retain only successful metadata for files that still exist. Never use
+        // an active registration to inspect a different file in Disabled.
+        var next = new Dictionary<string, ((long, DateTime), string)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries)
         {
-            if (entry.Kind != DefinitionFileKind.Npc)
+            if (entry.Kind != DefinitionFileKind.Npc) continue;
+            if (entry.IsEnabled && CustomContentDefinition_NPC.loaded.TryGetValue(entry.Name, out var npc))
+            {
+                entry.PlayerCharacterName = npc.customPlayerCharacterDefinitionName ?? "";
                 continue;
+            }
 
             try
             {
-                CustomContentDefinition_NPC? loaded = FindLoadedNpc(entry.Name);
-                CustomContentDefinition_NPC? definition = loaded
-                    ?? SILCFile.LoadFromPath(entry.Path).GetDefinition()
-                        as CustomContentDefinition_NPC;
-                if (definition == null)
-                {
-                    throw new InvalidDataException(
-                        "The file does not contain an NPC definition.");
-                }
-
-                entry.PlayerCharacterName =
-                    definition.customPlayerCharacterDefinitionName?.Trim()
-                    ?? "";
+                entry.PlayerCharacterName = !refresh && links.TryGetValue(entry.Path, out var cached)
+                    && cached.stamp == entry.Stamp
+                    ? cached.player
+                    : new NpcArchive(File.ReadAllBytes(entry.Path), entry.FileName).PlayerName;
+                next.Add(entry.Path, (entry.Stamp, entry.PlayerCharacterName));
             }
             catch (Exception exception)
             {
-                entry.DependencyReadError = exception.Message;
-                Log.LogWarning(
-                    "Could not inspect NPC dependency for "
-                    + entry.Path + ": " + exception.Message);
+                entry.DependencyReadError = string.IsNullOrEmpty(exception.Message)
+                    ? exception.GetType().Name : exception.Message;
+                Log.LogWarning("Could not inspect NPC dependency for " + entry.Path
+                    + ": " + entry.DependencyReadError);
             }
         }
-
-        entries.Sort(CompareDefinitionEntries);
+        links = next;
+        if (sort) entries.Sort(CompareDefinitionEntries);
         return entries;
     }
 
@@ -752,12 +721,9 @@ public sealed partial class Plugin
         if (!Directory.Exists(directory))
             return;
 
-        foreach (string path in Directory.GetFiles(
-                     directory,
-                     "*.silc",
-                     SearchOption.TopDirectoryOnly))
+        foreach (var file in new DirectoryInfo(directory).EnumerateFiles("*.silc"))
         {
-            string fileName = System.IO.Path.GetFileName(path);
+            string fileName = file.Name;
             if (!TryParseDefinitionFilename(
                     fileName,
                     out DefinitionFileKind kind,
@@ -770,7 +736,8 @@ public sealed partial class Plugin
             {
                 Name = name,
                 FileName = fileName,
-                Path = path,
+                Path = file.FullName,
+                Stamp = (file.Length, file.LastWriteTimeUtc),
                 IsEnabled = isEnabled,
                 Kind = kind
             });
@@ -809,54 +776,16 @@ public sealed partial class Plugin
         DefinitionFileEntry selected,
         List<DefinitionFileEntry> entries)
     {
-        var connected = new List<DefinitionFileEntry>();
-        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var queue = new Queue<DefinitionFileEntry>();
-        queue.Enqueue(selected);
+        // Each NPC has at most one Player Character. A connected component
+        // consists of that player and all NPCs pointing to it.
+        string player = selected.Kind == DefinitionFileKind.Npc
+            ? selected.PlayerCharacterName : selected.Name;
+        if (player.Length == 0 || FindPlayerCharacterEntry(entries, player) == null)
+            return new List<DefinitionFileEntry> { selected };
 
-        while (queue.Count > 0)
-        {
-            DefinitionFileEntry current = queue.Dequeue();
-            string visitKey = current.Identity + ":" + current.IsEnabled;
-            if (!visited.Add(visitKey))
-                continue;
-
-            connected.Add(current);
-            if (current.Kind == DefinitionFileKind.Npc)
-            {
-                if (current.PlayerCharacterName.Length == 0)
-                    continue;
-
-                foreach (DefinitionFileEntry candidate in entries)
-                {
-                    if (candidate.Kind ==
-                            DefinitionFileKind.PlayerCharacter
-                        && string.Equals(
-                            candidate.Name,
-                            current.PlayerCharacterName,
-                            StringComparison.OrdinalIgnoreCase))
-                    {
-                        queue.Enqueue(candidate);
-                    }
-                }
-            }
-            else
-            {
-                foreach (DefinitionFileEntry candidate in entries)
-                {
-                    if (candidate.Kind == DefinitionFileKind.Npc
-                        && string.Equals(
-                            candidate.PlayerCharacterName,
-                            current.Name,
-                            StringComparison.OrdinalIgnoreCase))
-                    {
-                        queue.Enqueue(candidate);
-                    }
-                }
-            }
-        }
-
-        return connected;
+        return entries.FindAll(entry => string.Equals(
+            entry.Kind == DefinitionFileKind.Npc ? entry.PlayerCharacterName : entry.Name,
+            player, StringComparison.OrdinalIgnoreCase));
     }
 
     private static List<string> GetDependencyWarnings(
@@ -867,20 +796,16 @@ public sealed partial class Plugin
         bool includeConnected)
     {
         var warnings = new List<string>();
-        if (includeConnected)
+        if (group.Exists(e => e.Kind == DefinitionFileKind.PlayerCharacter))
         {
-            foreach (DefinitionFileEntry entry in group)
+            foreach (var entry in allEntries)
             {
-                if (entry.DependencyReadError.Length > 0)
-                {
-                    warnings.Add(
-                        "Could not inspect every dependency for "
-                        + entry.FileName + ".");
-                }
+                if (entry.IsEnabled != targetEnabled && entry.DependencyReadError.Length != 0)
+                    warnings.Add("Could not check the player link for " + entry.FileName + ".");
             }
-
-            return warnings;
         }
+        warnings.Sort(StringComparer.OrdinalIgnoreCase);
+        if (includeConnected) return warnings;
 
         if (!targetEnabled
             && selected.Kind == DefinitionFileKind.PlayerCharacter)
@@ -901,6 +826,7 @@ public sealed partial class Plugin
 
             if (dependents.Count > 0)
             {
+                dependents.Sort(StringComparer.OrdinalIgnoreCase);
                 warnings.Add(
                     "Enabled NPC SILCs still depend on this Player "
                     + "Character: " + string.Join(", ", dependents));
@@ -913,7 +839,8 @@ public sealed partial class Plugin
             DefinitionFileEntry? player = FindPlayerCharacterEntry(
                 allEntries,
                 selected.PlayerCharacterName);
-            if (player == null || !player.IsEnabled)
+            if (player == null || !player.IsEnabled
+                || !CustomContentDefinition_PlayerCharacter.loaded.ContainsKey(selected.PlayerCharacterName))
             {
                 warnings.Add(
                     "This NPC depends on disabled or missing Player "
@@ -925,30 +852,19 @@ public sealed partial class Plugin
         return warnings;
     }
 
-    private static bool HasMissingRequiredPlayerCharacter(
-        List<DefinitionFileEntry> group,
-        List<DefinitionFileEntry> allEntries,
-        out string missingName)
+    private static void CheckRequiredPlayer(List<DefinitionFileEntry> group)
     {
-        foreach (DefinitionFileEntry entry in group)
+        var player = group.Find(e => e.Kind == DefinitionFileKind.PlayerCharacter);
+        foreach (var entry in group)
         {
-            if (entry.Kind != DefinitionFileKind.Npc
-                || entry.PlayerCharacterName.Length == 0)
-            {
+            if (entry.Kind != DefinitionFileKind.Npc || entry.PlayerCharacterName.Length == 0)
                 continue;
-            }
-
-            if (FindPlayerCharacterEntry(
-                    allEntries,
-                    entry.PlayerCharacterName) == null)
-            {
-                missingName = entry.PlayerCharacterName;
-                return true;
-            }
+            // Native NPC spawning uses exact dictionary keys.
+            if (player == null || player.Name != entry.PlayerCharacterName
+                || (player.IsEnabled && !CustomContentDefinition_PlayerCharacter.loaded.ContainsKey(player.Name)))
+                throw new InvalidOperationException("Required Player Character is missing, misnamed or "
+                    + "not loaded: " + entry.PlayerCharacterName + " (used by " + entry.Name + ").");
         }
-
-        missingName = "";
-        return false;
     }
 
     private static DefinitionFileEntry? FindPlayerCharacterEntry(
@@ -1012,40 +928,11 @@ public sealed partial class Plugin
             "Only NPC and Player Character SILCs can be enabled here.");
     }
 
-    private static CustomContentDefinition_NPC? FindLoadedNpc(string name)
-    {
-        foreach (KeyValuePair<string, CustomContentDefinition_NPC> pair
-                 in CustomContentDefinition_NPC.loaded)
-        {
-            if (string.Equals(
-                    pair.Key,
-                    name,
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                return pair.Value;
-            }
-        }
+    private static CustomContentDefinition_NPC? FindLoadedNpc(string name) =>
+        CustomContentDefinition_NPC.loaded.TryGetValue(name, out var npc) ? npc : null;
 
-        return null;
-    }
-
-    private static CustomContentDefinition_PlayerCharacter?
-        FindLoadedPlayerCharacter(string name)
-    {
-        foreach (KeyValuePair<string, CustomContentDefinition_PlayerCharacter>
-                 pair in CustomContentDefinition_PlayerCharacter.loaded)
-        {
-            if (string.Equals(
-                    pair.Key,
-                    name,
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                return pair.Value;
-            }
-        }
-
-        return null;
-    }
+    private static CustomContentDefinition_PlayerCharacter? FindLoadedPlayerCharacter(string name) =>
+        CustomContentDefinition_PlayerCharacter.loaded.TryGetValue(name, out var player) ? player : null;
 
     private static int CompareDefinitionEntries(
         DefinitionFileEntry left,

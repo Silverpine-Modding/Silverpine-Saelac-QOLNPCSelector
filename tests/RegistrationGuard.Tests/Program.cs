@@ -84,6 +84,22 @@ var cases = new (string Name, Action<Fixture> Run)[]
         Check(ReferenceEquals(f.Registered, replacement), "replacement lost");
         Check(candidate.UnloadCalls == 0, "unsafe rollback called native Unload");
     }),
+    ("load returning with no registration is rejected", f =>
+    {
+        Definition candidate = f.Create();
+        candidate.AfterRegistration = () => f.Registry.Remove(candidate.Name);
+        Throws<InvalidOperationException>(() => f.LoadGuarded(candidate));
+        Check(f.Registered == null && !candidate.UiCreated, "missing registration was accepted");
+    }),
+    ("load returning with a replaced registration preserves the replacement", f =>
+    {
+        Definition candidate = f.Create();
+        Definition replacement = f.Create();
+        candidate.AfterRegistration = () => f.Registry[candidate.Name] = replacement;
+        Throws<AggregateException>(() => f.LoadGuarded(candidate));
+        Check(ReferenceEquals(f.Registered, replacement) && candidate.UnloadCalls == 0,
+            "replacement was removed");
+    }),
     ("cleanup failure retains both exception causes", f =>
     {
         Definition candidate = f.Create();
@@ -111,6 +127,8 @@ foreach (bool playerCharacter in new[] { false, true })
     }
 }
 Console.WriteLine($"{passed} registration-guard regression tests passed.");
+
+StorageChecks.Run();
 
 static T Throws<T>(Action action) where T : Exception
 {

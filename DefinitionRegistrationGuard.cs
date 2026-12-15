@@ -32,6 +32,8 @@ internal static class DefinitionRegistrationGuard
         try
         {
             load(definition);
+            if (!ReferenceEquals(findRegistered(), definition))
+                throw new InvalidOperationException("Load did not register the expected definition: " + name);
         }
         catch (Exception loadException)
         {
